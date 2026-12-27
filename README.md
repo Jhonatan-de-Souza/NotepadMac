@@ -77,6 +77,8 @@ Closing an **empty tab** is immediate. Closing an **individual tab with unsaved 
 | Command+S | Save the current note |
 | Command+Shift+S | Save As |
 | Command+W / Control+W | Close the current tab |
+| Command+Z / Control+Z | Undo (unlimited, separate history per tab) |
+| Command+Shift+Z / Control+Shift+Z | Redo |
 | Command+1–9 | Select tab 1–9 |
 | Command+0 | Select the last tab, even with more than ten tabs |
 | Command+F | Find in the current note |
@@ -164,6 +166,8 @@ Veja as capturas dos temas [☀️ claro](docs/screenshots/light.png) e [🌙 es
 | Command+S | Salvar a nota atual |
 | Command+Shift+S | Salvar como |
 | Command+W / Control+W | Fechar a aba atual |
+| Command+Z / Control+Z | Desfazer (ilimitado, com histórico separado por aba) |
+| Command+Shift+Z / Control+Shift+Z | Refazer |
 | Command+1–9 | Selecionar a aba de 1 a 9 |
 | Command+0 | Selecionar a última aba, mesmo com mais de dez abas |
 | Command+F | Buscar na nota atual |

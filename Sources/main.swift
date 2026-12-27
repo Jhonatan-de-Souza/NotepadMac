@@ -207,6 +207,9 @@ final class Tab {
     let textView: NSTextView
     let tabViewItem: NSTabViewItem
     let tabButton: TabButtonView
+    // One history per tab, so undo never touches another note. UndoManager keeps
+    // unlimited levels by default (levelsOfUndo == 0).
+    let undoManager = UndoManager()
     var debounceTimer: Timer?
     var onChange: (() -> Void)?
 
@@ -389,6 +392,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
         let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
+        // Control+Z / Control+Shift+Z work too, without cluttering the menu.
+        let undoControl = editMenu.addItem(withTitle: "Undo (Ctrl+Z)", action: Selector(("undo:")), keyEquivalent: "z")
+        undoControl.keyEquivalentModifierMask = [.control]
+        let redoControl = editMenu.addItem(withTitle: "Redo (Ctrl+Shift+Z)", action: Selector(("redo:")), keyEquivalent: "z")
+        redoControl.keyEquivalentModifierMask = [.control, .shift]
+        for item in [undoControl, redoControl] {
+            item.isHidden = true
+            item.allowsKeyEquivalentWhenHidden = true
+        }
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -467,6 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         textView.font = NSFont(name: "Menlo", size: currentFontSize) ?? NSFont.monospacedSystemFont(ofSize: currentFontSize, weight: .regular)
         textView.textContainerInset = NSSize(width: 6, height: 8)
         textView.string = content
+        textView.allowsUndo = true
 
         let tabViewItem = NSTabViewItem(identifier: id)
         tabViewItem.view = scrollView
@@ -478,6 +491,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let tab = Tab(id: id, scrollView: scrollView, textView: textView, tabViewItem: tabViewItem, tabButton: button)
         tab.onChange = { [weak self] in self?.handleTabChange(tab) }
         tab.fileURL = fileURL
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(restoreCurrentStyle(_:)), name: name, object: tab.undoManager)
+        }
 
         button.onSelect = { [weak self] in self?.selectTab(tab) }
         button.onClose = { [weak self] in self?.closeTab(tab) }
@@ -608,11 +624,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func setFontSize(_ size: CGFloat) {
         currentFontSize = min(48, max(8, size))
-        for tab in tabs {
-            let familyName = tab.textView.font?.fontName ?? "Menlo"
-            tab.textView.font = NSFont(name: familyName, size: currentFontSize) ?? NSFont.monospacedSystemFont(ofSize: currentFontSize, weight: .regular)
-        }
+        for tab in tabs { applyFontSize(to: tab) }
         UserDefaults.standard.set(Double(currentFontSize), forKey: "FontSize")
+    }
+
+    private func applyFontSize(to tab: Tab) {
+        let familyName = tab.textView.font?.fontName ?? "Menlo"
+        tab.textView.font = NSFont(name: familyName, size: currentFontSize) ?? NSFont.monospacedSystemFont(ofSize: currentFontSize, weight: .regular)
     }
 
     private func installFontSizeKeyMonitor() {
@@ -677,6 +695,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     @objc private func setLightTheme(_ sender: Any?) { applyTheme("light") }
     @objc private func setDarkTheme(_ sender: Any?) { applyTheme("dark") }
+
+    // MARK: Undo
+
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        tabs.first { $0.textView === view }?.undoManager
+    }
+
+    // Undo brings text back with the style it had when deleted; switch it to the current one.
+    @objc private func restoreCurrentStyle(_ notification: Notification) {
+        guard let tab = tabs.first(where: { $0.undoManager === notification.object as? UndoManager }) else { return }
+        applyFontSize(to: tab)
+        tab.textView.textColor = currentTheme().text
+    }
+
+    // Start a new undo step at each word, instead of undoing a whole typing run at once.
+    func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard let replacementString, let undo = textView.undoManager, !undo.isUndoing, !undo.isRedoing,
+              let first = replacementString.unicodeScalars.first,
+              CharacterSet.whitespacesAndNewlines.contains(first) else { return true }
+        let text = textView.string as NSString
+        let location = affectedCharRange.location
+        if location > 0, location <= text.length,
+           let previous = Unicode.Scalar(text.character(at: location - 1)),
+           CharacterSet.whitespacesAndNewlines.contains(previous) { return true }
+        textView.breakUndoCoalescing()
+        return true
+    }
 
     // MARK: Text change / autosave
 

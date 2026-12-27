@@ -90,11 +90,86 @@ extension AppDelegate {
         print("PASS: empty close, numbered shortcuts, close/quit persistence, content/order/selection restoration, saved-file protection, hover visibility, and closing an inactive tab")
     }
 }
+extension AppDelegate {
+    static func runUndoTests() throws {
+        let d = AppDelegate()
+        d.buildMenu()
+        d.buildWindow()
+        d.newTab(nil)
+        let first = d.activeTab!, tv = first.textView
+        // UndoManager groups by event; finish one event-loop pass per keystroke.
+        func type(_ text: String, in view: NSTextView) {
+            for ch in text {
+                view.insertText(String(ch), replacementRange: view.selectedRange())
+                RunLoop.current.run(mode: .default, before: Date())
+            }
+        }
+        func press(_ mods: NSEvent.ModifierFlags) {
+            let edit = NSApp.mainMenu!.items.compactMap { $0.submenu }.first { $0.title == "Edit" }!
+            let item = edit.items.first { $0.keyEquivalent == "z" && $0.keyEquivalentModifierMask == mods }!
+            precondition(!item.isHidden || item.allowsKeyEquivalentWhenHidden)
+            // No key window in a headless test: send the item's action to the focused text view.
+            precondition(d.window.firstResponder === d.activeTab!.textView)
+            precondition(d.window.firstResponder!.tryToPerform(item.action!, with: item))
+            RunLoop.current.run(mode: .default, before: Date())
+        }
+
+        type("hello brave world", in: tv)
+        press([.control])
+        precondition(tv.string == "hello brave", "Undo should go back one word, got: \(tv.string)")
+        press([.command])
+        precondition(tv.string == "hello")
+        press([.control, .shift])
+        press([.command, .shift])
+        precondition(tv.string == "hello brave world")
+
+        // Histories are independent between tabs.
+        d.newTab(nil)
+        let second = d.activeTab!
+        precondition(!second.undoManager.canUndo)
+        let steps = 2500
+        for i in 0..<steps { type(i == 0 ? "w" : " w", in: second.textView) }
+        let full = second.textView.string
+        for i in 1...steps {
+            precondition(second.undoManager.canUndo, "History ended after \(i - 1) undos")
+            press([.control])
+        }
+        precondition(second.textView.string.isEmpty && !second.undoManager.canUndo)
+        for _ in 1...steps { press([.control, .shift]) }
+        precondition(second.textView.string == full)
+        precondition(tv.string == "hello brave world")
+
+        // Text brought back by undo must use the current theme and font size.
+        d.selectTab(first)
+        d.applyTheme("light")
+        tv.selectAll(nil)
+        tv.delete(nil)
+        RunLoop.current.run(mode: .default, before: Date())
+        d.applyTheme("dark")
+        d.setFontSize(20)
+        press([.control])
+        precondition(tv.string == "hello brave world")
+        let attrs = tv.textStorage!.attributes(at: 0, effectiveRange: nil)
+        precondition((attrs[.font] as? NSFont)?.pointSize == 20, "Undo restored an old font size: \(String(describing: attrs[.font]))")
+        precondition((attrs[.foregroundColor] as? NSColor) == d.currentTheme().text, "Undo restored an old text color")
+        print("PASS: \(steps) undos and redos, Control/Command+Z, per-tab history, current style after undo")
+    }
+}
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
-try AppDelegate.runSessionTests()
+if CommandLine.arguments[2] == "undo" {
+    try AppDelegate.runUndoTests()
+} else {
+    try AppDelegate.runSessionTests()
+}
 '''
 Path(sys.argv[1]).write_text(source)
 PY
 swiftc -target "$(uname -m)-apple-macosx11.0" "$TEST_DIR/main.swift" -framework Cocoa -o "$TEST_DIR/session-tests"
-"$TEST_DIR/session-tests" "$TEST_DIR/data"
+# The two suites use separate data folders, so they can run at the same time.
+"$TEST_DIR/session-tests" "$TEST_DIR/data-session" session & SESSION_PID=$!
+"$TEST_DIR/session-tests" "$TEST_DIR/data-undo" undo & UNDO_PID=$!
+STATUS=0
+wait "$SESSION_PID" || STATUS=1
+wait "$UNDO_PID" || STATUS=1
+exit "$STATUS"
